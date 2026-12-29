@@ -1,0 +1,73 @@
+name: preferans-local
+
+x-runtime: &runtime
+  image: "${COMPOSE_PROJECT_NAME}-table:local"
+  pull_policy: never
+  user: "65532:65532"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 96
+  mem_limit: 512m
+  restart: "no"
+
+services:
+  identity:
+    <<: *runtime
+    network_mode: none
+    command: ["init"]
+    volumes:
+      - identity:/identity
+
+  table:
+    <<: *runtime
+    environment:
+      TABLE_DATA: /players
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    depends_on:
+      identity:
+        condition: service_completed_successfully
+    volumes:
+      - identity:/identity:ro
+      - players:/players
+      - socket:/run/preferans
+    tmpfs:
+      - /sessions:rw,noexec,nosuid,nodev,size=128m,mode=0700,uid=65532,gid=65532
+    network_mode: none
+    stop_grace_period: 16s
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/table", "health"]
+      interval: 10s
+      timeout: 4s
+      start_period: 8s
+      retries: 3
+
+  gateway:
+    <<: *runtime
+    command: ["gateway"]
+    depends_on:
+      table:
+        condition: service_healthy
+    volumes:
+      - socket:/run/preferans:ro
+    networks: [entry]
+    ports:
+      - "127.0.0.1:18655:18655"
+
+volumes:
+  identity:
+  players:
+  socket:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,uid=65532,gid=65532,mode=0700,noexec,nodev,nosuid"
+
+networks:
+  entry:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"

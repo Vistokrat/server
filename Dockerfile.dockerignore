@@ -1,0 +1,13 @@
+**
+!engine/
+!engine/Cargo.toml
+!engine/Cargo.lock
+!engine/src/
+!engine/src/**/*.rs
+!server/
+!server/engine.rev
+!server/go.mod
+!server/revision.go
+!server/cmd/
+!server/cmd/table/
+!server/cmd/table/*.go

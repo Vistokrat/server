@@ -1,0 +1,36 @@
+# Local data and credentials
+.env
+.env.*
+*.key
+*.pem
+*.crt
+*.pfx
+*.p12
+*.dpapi
+*.keystore
+*.jks
+*identity*.json
+online-public.json
+*.sqlite*
+*.db*
+sessions/
+.runtime/
+*.log
+*.jsonl
+
+# Local tooling, test results and release artifacts
+.idea/
+.vscode/
+__pycache__/
+*.py[cod]
+/table
+/server
+*.exe
+*.test
+coverage.out
+*.tar
+*.tar.gz
+*.zip
+*.apk
+*.aab
+/dist/

@@ -1,0 +1,108 @@
+name: Server
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Check English and Russian documentation
+        run: git ls-files --error-unmatch -- {README,HOWTOINSTALL,ICD,CHANGELOG,LINUX}{,.ru}.md
+      - name: Check release metadata
+        run: |
+          version=$(cat VERSION)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ $(cat engine.rev) =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Release tag must match VERSION"
+            exit 1
+          fi
+      - name: Check server in isolation
+        env:
+          GOTOOLCHAIN: local
+          GOPROXY: 'off'
+        run: |
+          go vet ./...
+          go test -count=1 -v -timeout 30s -run '^(TestPauseMajority|TestStandaloneAdmissionRejectsMissingEngine)$' ./... | tee "$RUNNER_TEMP/tests.txt"
+          grep -F -- '--- PASS: TestPauseMajority ' "$RUNNER_TEMP/tests.txt"
+          grep -F -- '--- PASS: TestStandaloneAdmissionRejectsMissingEngine ' "$RUNNER_TEMP/tests.txt"
+
+  image:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch)
+    needs: server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: server
+          persist-credentials: false
+      - name: Validate the public engine tag
+        id: engine
+        run: |
+          tag=$(cat server/engine.rev)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/engine
+          ref: refs/tags/${{ steps.engine.outputs.tag }}
+          path: engine
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ github.repository_owner }}/mobile
+          ref: refs/tags/v0.1.15+31
+          path: mobile
+          persist-credentials: false
+      - name: Check client and server engine versions and generated bridge
+        run: |
+          cmp mobile/engine.rev server/engine.rev
+          python3 -B mobile/tool/build_local.py --check-only
+          (cd server && python3 -B -m unittest -v checks/test_lab_check.py)
+      - name: Install the matching Dart SDK
+        run: bash mobile/tool/ci_flutter.sh
+      - name: Test the running image with the Dart client, Go server and Rust engine
+        run: |
+          compose=(docker compose -p vistokrat -f server/compose.yaml)
+          "${compose[@]}" build table
+          trap '"${compose[@]}" down' EXIT
+          "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 90
+          python3 -B server/lab_check.py --project vistokrat --dart | tee "$RUNNER_TEMP/game.log"
+          grep -F 'HTTPS 6 seats: 10 tricks, matching ledger' "$RUNNER_TEMP/game.log"
+          grep -F 'HTTPS Flutter API: wrong CA refused before admission' "$RUNNER_TEMP/game.log"
+      - name: Export the tested image
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir dist
+          docker image save vistokrat-table:local | gzip -1 > dist/vistokrat-linux-amd64.tar.gz
+          git -C server rev-parse HEAD > dist/server.commit
+          git -C engine rev-parse HEAD > dist/engine.commit
+          cp server/VERSION server/engine.rev dist/
+          cd dist
+          sha256sum vistokrat-linux-amd64.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: vistokrat-server-linux-amd64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
