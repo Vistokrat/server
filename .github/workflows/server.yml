@@ -29,7 +29,7 @@ jobs:
         run: |
           version=$(cat VERSION)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ $(cat engine.rev) =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ $(cat engine.rev) =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\+[1-9][0-9]*)?$ ]]
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::Release tag must match VERSION"
             exit 1
@@ -58,7 +58,7 @@ jobs:
         id: engine
         run: |
           tag=$(cat server/engine.rev)
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\+[1-9][0-9]*)?$ ]]
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -72,10 +72,21 @@ jobs:
           ref: refs/tags/v0.1.15+31
           path: mobile
           persist-credentials: false
-      - name: Check client and server engine versions and generated bridge
+      # Verify the previous client's native bridge against its own engine.
+      # The Docker build independently checks the server pin against Cargo.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/engine
+          ref: refs/tags/v0.1.1
+          path: legacy/engine
+          persist-credentials: false
+      - name: Check both engine pins and the previous client's generated bridge
         run: |
-          cmp mobile/engine.rev server/engine.rev
-          python3 -B mobile/tool/build_local.py --check-only
+          test "$(cat server/engine.rev)" = v0.1.1+2
+          test "$(cat mobile/engine.rev)" = v0.1.1
+          mkdir legacy/mobile
+          git -C mobile archive HEAD | tar -xf - -C legacy/mobile
+          python3 -B legacy/mobile/tool/build_local.py --check-only
           (cd server && python3 -B -m unittest -v checks/test_lab_check.py)
       - name: Install the matching Dart SDK
         run: bash mobile/tool/ci_flutter.sh

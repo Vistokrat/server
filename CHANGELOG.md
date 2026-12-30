@@ -2,6 +2,12 @@
 
 **English** · [Русский](CHANGELOG.ru.md)
 
+## 0.2.1
+
+- Pass the exact `0.1.1+2` build to Rust and keep `0.1.1` in HTTPS headers. Client `0.1.15+31` can still join and reconnect.
+- Check the previous client against its own engine, then exercise the new server image in CI. Refresh the Rust builder image.
+- Report the tool name and result on subprocess failures and timeouts without printing command arguments.
+
 ## 0.2.0
 
 - Require `X-Vistokrat-App: 0.1.15` on every request.

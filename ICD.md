@@ -2,7 +2,9 @@
 
 **English** · [Русский](ICD.ru.md)
 
-Server `0.2.0` uses HTTPS endpoints under `/v2`. Build it with `engine v0.1.1` from [engine.rev](engine.rev). Install client `0.1.15` before connecting. Finish any active games before replacing the server. Stopping it ends its temporary rooms.
+Server `0.2.1` uses HTTPS endpoints under `/v2`. Build it with `engine v0.1.1+2` from [engine.rev](engine.rev). Install client `0.1.15` before connecting. Finish any active games before replacing the server. Stopping it ends its temporary rooms.
+
+Android builds `0.1.15+31` and `0.1.15+32` share the online identifier `0.1.1`. Every private Go → Rust command carries `engine` set to `0.1.1+2`. A build suffix in `X-Vistokrat-Engine` is rejected before seat allocation.
 
 ## Mobile client → Go
 

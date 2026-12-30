@@ -4,6 +4,10 @@
 
 Choose the setup that fits your task. Go alone is enough for the handler checks. To play a game, use Go with the Rust engine or a prebuilt container image. For a server-only setup, stop before the Client section.
 
+### Upgrade and rollback
+
+Build server `v0.2.1` with engine `v0.1.1+2`. To roll back, use a separate checkout of server `v0.2.0` with engine `v0.1.1`. Complete active games before stopping the server. Rooms are temporary. Keep the Compose project name and certificate volume to retain client trust. To verify admission, build clients `v0.1.15+31` and `v0.1.15+32` against the same lab certificate. Use each client's own `engine.rev`. Public offline APKs contain no lab certificate.
+
 ## 1. Standalone checks
 
 Clone the repository into an empty workspace. If you already have a local copy of the server, start at `cd server`.
