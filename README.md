@@ -2,7 +2,7 @@
 
 # Vistokrat server
 
-**English** · [Русский](README.ru.md) &nbsp; / &nbsp; `v0.2.0` · [Workspace](https://github.com/Vistokrat/workspace) · [Checks](.github/workflows/server.yml)
+**English** · [Русский](README.ru.md) &nbsp; / &nbsp; `v0.2.1` · [Workspace](https://github.com/Vistokrat/workspace) · [Checks](.github/workflows/server.yml)
 
 The Go server hosts local Sochi rooms for 2–6 players, verifies seat ownership and manages votes. The separate Rust engine handles game rules, bots and scoring. You can run the server without Android or Flutter.
 
@@ -19,7 +19,7 @@ The Go server hosts local Sochi rooms for 2–6 players, verifies seat ownership
 
 ## Playing a game
 
-Use the `0.1.15` client for online play. Its Rust `0.1.0` and `0.1.1` builds can share a room. The older engine receives a nonblocking update recommendation. The server checks compatibility on entry and reconnect. It keeps the original Sochi settings and pool target through every deal. See the [version headers](ICD.md#compatibility-on-every-request).
+Use the `0.1.15` client for online play. Builds `+31` and `+32` both report `0.1.1` online. Engines reporting `0.1.0` may share the same room. The older engine receives a nonblocking update recommendation. The server checks compatibility on entry and reconnect. It keeps the original Sochi settings and pool target through every deal. See the [version headers](ICD.md#compatibility-on-every-request).
 
 In the Android test build, tap **Играть онлайн** (Play online). On one device, select **Создать комнату** (Create room), set the number of seats and the pool target, then tap **Открыть стол** (Open table). On the other devices, select **Войти по коду** (Join by code) and enter all six digits shown on the first device, including any leading zeros. Play starts when everyone joins. The host starts the next deal. At a six-seat table, three players receive cards each deal and the active seats rotate.
 
@@ -44,7 +44,7 @@ Add features alongside the relevant handler and its test. Extract a package when
 
 ## Releases
 
-[VERSION](VERSION) specifies the server version. [engine.rev](engine.rev) pins the compatible engine tag. Server tags look like `v0.2.0`. Client-only changes require no new server tag.
+[VERSION](VERSION) specifies the server version. [engine.rev](engine.rev) pins the compatible engine tag. Server tags look like `v0.2.1`. Client-only changes require no new server tag.
 
 [GitHub Actions](.github/workflows/server.yml) runs standalone checks on pushes and pull requests. A manual run also executes the full tests and builds a Docker image archive. See [engine access and artifact retrieval](HOWTOINSTALL.md#5-manual-build-on-github).
 

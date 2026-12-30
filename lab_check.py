@@ -154,9 +154,22 @@ def main():
                      indent=2), flush=True)
 
 
-if __name__ == "__main__":
+def cli():
     try:
         main()
+    except subprocess.CalledProcessError as error:
+        # The Dart invocation contains the entire test certificate. Keep
+        # diagnostics useful without echoing the command or its arguments.
+        print(f"Lab check failed: {Path(error.cmd[0]).name} exit {error.returncode}", file=sys.stderr)
+    except subprocess.TimeoutExpired as error:
+        print(f"Lab check failed: {Path(error.cmd[0]).name} timed out after {error.timeout} s",
+              file=sys.stderr)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         print(f"Lab check failed: {error}", file=sys.stderr)
-        sys.exit(1)
+    else:
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(cli())

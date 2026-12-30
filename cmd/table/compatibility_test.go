@@ -45,6 +45,8 @@ func TestVersionGateBeforeRoomCreation(t *testing.T) {
 	for _, tc := range []struct{ header, wrong, reason string }{
 		{"X-Vistokrat-App", "0.1.13", "update_required"},
 		{"X-Vistokrat-Engine", "0.1.10", "engine_incompatible"},
+		{"X-Vistokrat-Engine", "0.1.1+2", "engine_incompatible"},
+		{"X-Vistokrat-Engine", "0.1.1+3", "engine_incompatible"},
 		{"X-Vistokrat-Protocol", "1", "protocol_mismatch"},
 		{"X-Vistokrat-Rules", "01", "rules_mismatch"},
 	} {
@@ -71,6 +73,9 @@ func TestVersionGateBeforeRoomCreation(t *testing.T) {
 }
 
 func TestMixedEnginesRetriesAndReconnect(t *testing.T) {
+	if serverEngine != "0.1.1+2" {
+		t.Fatal("review the client compatibility matrix before changing the private engine build")
+	}
 	url, h := testServerHub(t)
 	host, guest := testClient(t, url), testClient(t, url)
 	guest.versions.Set(engineHeader, "0.1.0")

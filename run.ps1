@@ -6,7 +6,7 @@ if ($Mode -ne 'identity') {
     $metadata = & cargo metadata --manifest-path "$PSScriptRoot/../engine/Cargo.toml" --locked --offline --format-version 1 --no-deps
     if ($LASTEXITCODE) { throw 'Could not read the Rust engine manifest' }
     $packages = ($metadata | ConvertFrom-Json).packages
-    if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $packages.Count -ne 1 -or
+    if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+(\+[1-9][0-9]*)?$' -or $packages.Count -ne 1 -or
         $packages[0].name -cne 'preferans_engine' -or "v$($packages[0].version)" -cne $tag) {
         throw 'Engine package does not match server/engine.rev'
     }

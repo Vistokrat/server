@@ -1,5 +1,6 @@
 """Exercise the local APK handoff without Docker, Flutter or real certificates."""
 from pathlib import Path
+import io
 import subprocess
 import tempfile
 import unittest
@@ -9,6 +10,23 @@ if __package__ and "." in __package__:
     from .. import lab_check
 else:
     import lab_check
+
+
+class CliErrors(unittest.TestCase):
+    def test_child_failure_and_timeout_hide_command_arguments(self):
+        argv = ["dart", "-DPREF_ONLINE_ROOT=fixture-certificate", "check_client.dart"]
+        for error, detail in (
+            (subprocess.CalledProcessError(9, argv), "exit 9"),
+            (subprocess.TimeoutExpired(argv, 30), "30 s"),
+        ):
+            with self.subTest(error=type(error).__name__), \
+                    patch.object(lab_check, "main", side_effect=error), \
+                    patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertEqual(lab_check.cli(), 1)
+                self.assertIn("dart", stderr.getvalue())
+                self.assertIn(detail, stderr.getvalue())
+                self.assertNotIn("PREF_ONLINE_ROOT", stderr.getvalue())
+                self.assertNotIn("fixture-certificate", stderr.getvalue())
 
 
 class ApkBuild(unittest.TestCase):

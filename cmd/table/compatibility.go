@@ -16,12 +16,15 @@ const (
 	protocolVersion = "2"
 	apiPrefix       = "/v" + protocolVersion + "/"
 	appVersion      = "0.1.15"
-	defaultRules    = 1
-	appHeader       = "X-Vistokrat-App"
-	engineHeader    = "X-Vistokrat-Engine"
-	protocolHeader  = "X-Vistokrat-Protocol"
-	rulesHeader     = "X-Vistokrat-Rules"
-	updateHeader    = "X-Vistokrat-Update"
+	// HTTPS clients negotiate a compatibility identifier. Only room uses
+	// the complete package version embedded from engine.rev.
+	onlineEngine   = "0.1.1"
+	defaultRules   = 1
+	appHeader      = "X-Vistokrat-App"
+	engineHeader   = "X-Vistokrat-Engine"
+	protocolHeader = "X-Vistokrat-Protocol"
+	rulesHeader    = "X-Vistokrat-Rules"
+	updateHeader   = "X-Vistokrat-Update"
 )
 
 // The on-wire contract is negotiated on every request, including admissions
@@ -51,7 +54,7 @@ func negotiate(r *http.Request) (clientVersion, string) {
 	}
 	v := clientVersion{rules: 1, update: "current"}
 	switch oneHeader(r.Header, engineHeader) {
-	case serverEngine:
+	case onlineEngine:
 	case "0.1.0":
 		v.update = "recommended"
 	default:
@@ -72,7 +75,7 @@ func (v clientVersion) accept(w http.ResponseWriter, edition int) bool {
 	}
 	w.Header().Set(protocolHeader, protocolVersion)
 	w.Header().Set(rulesHeader, strconv.Itoa(edition))
-	w.Header().Set(engineHeader, serverEngine)
+	w.Header().Set(engineHeader, onlineEngine)
 	w.Header().Set(updateHeader, v.update)
 	return true
 }
@@ -110,5 +113,5 @@ func setProbeHeaders(h http.Header) {
 	h.Set(appHeader, appVersion)
 	h.Set(protocolHeader, protocolVersion)
 	h.Set(rulesHeader, strconv.Itoa(defaultRules))
-	h.Set(engineHeader, serverEngine)
+	h.Set(engineHeader, onlineEngine)
 }
