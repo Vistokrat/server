@@ -1,10 +1,18 @@
-// Package server provides the engine version pinned by this server build.
+// Package server exposes the server release and its pinned engine package.
 package server
 
 import (
 	_ "embed"
 	"strings"
 )
+
+//go:embed VERSION
+var release string
+
+// Version returns the server release, independently of protocol and rules.
+func Version() string {
+	return strings.TrimSpace(release)
+}
 
 //go:embed engine.rev
 var engineTag string

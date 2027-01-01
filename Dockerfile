@@ -16,7 +16,7 @@ FROM golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456
 WORKDIR /src
 ENV CGO_ENABLED=1 GOTOOLCHAIN=local
 RUN apt-get update && apt-get install -y --no-install-recommends libseccomp-dev
-COPY server/go.mod server/engine.rev server/revision.go ./
+COPY server/go.mod server/engine.rev server/VERSION server/revision.go ./
 COPY server/cmd/table/*.go ./cmd/table/
 COPY --from=engine /room /room
 RUN --network=none --mount=type=cache,target=/root/.cache/go-build \

@@ -35,6 +35,8 @@ func main() {
 		log.Fatal("use Compose as a non-root user")
 	}
 	switch os.Args[1] {
+	case "version":
+		printVersion()
 	case "init":
 		if err := provision(credentials); err != nil {
 			log.Fatal(err)

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,9 +16,13 @@ var serverEngine = server.EngineVersion()
 const (
 	protocolVersion = "2"
 	apiPrefix       = "/v" + protocolVersion + "/"
-	appVersion      = "0.1.15"
+	appVersion      = "0.1.16"
+	previousApp     = "0.1.15"
+	friendsVersion  = "1"
+	chatVersion     = "1"
+	fillVersion     = "1"
 	// HTTPS clients negotiate a compatibility identifier. Only room uses
-	// the complete package version embedded from engine.rev.
+	// the complete package version embedded from engine.rev for compatibility.
 	onlineEngine   = "0.1.1"
 	defaultRules   = 1
 	appHeader      = "X-Vistokrat-App"
@@ -25,7 +30,17 @@ const (
 	protocolHeader = "X-Vistokrat-Protocol"
 	rulesHeader    = "X-Vistokrat-Rules"
 	updateHeader   = "X-Vistokrat-Update"
+	serverHeader   = "X-Vistokrat-Server"
+	buildHeader    = "X-Vistokrat-Engine-Build"
+	friendsHeader  = "X-Vistokrat-Friends"
+	chatHeader     = "X-Vistokrat-Chat"
+	fillHeader     = "X-Vistokrat-Fill"
 )
+
+func printVersion() {
+	fmt.Printf("Vistokrat Server %s  engine %s  protocol %s  rules %d  friends %s  chat %s  fill %s\n",
+		server.Version(), serverEngine, protocolVersion, defaultRules, friendsVersion, chatVersion, fillVersion)
+}
 
 // The on-wire contract is negotiated on every request, including admissions
 // retried after a lost response. Version headers do not authenticate a device.
@@ -41,24 +56,50 @@ func oneHeader(h http.Header, name string) string {
 	return ""
 }
 
+// Optional headers are checked whenever present, even on a base operation.
+func featureHeader(h http.Header, name, version string, required bool) bool {
+	values := h.Values(name)
+	if len(values) == 0 {
+		return !required
+	}
+	return len(values) == 1 && values[0] == version
+}
+
+func supportsFeatures(r *http.Request, app string) bool {
+	path := r.URL.Path
+	chat := path == apiPrefix+"messages"
+	friends := chat || path == apiPrefix+"friends" || path == apiPrefix+"pulse"
+	fill := path == apiPrefix+"fill"
+	if (friends || fill) && app != appVersion {
+		return false
+	}
+	return featureHeader(r.Header, friendsHeader, friendsVersion, friends) &&
+		featureHeader(r.Header, chatHeader, chatVersion, chat) &&
+		featureHeader(r.Header, fillHeader, fillVersion, fill)
+}
+
 func negotiate(r *http.Request) (clientVersion, string) {
-	if strings.HasPrefix(r.URL.Path, "/v1/") || oneHeader(r.Header, appHeader) != appVersion {
+	app := oneHeader(r.Header, appHeader)
+	if strings.HasPrefix(r.URL.Path, "/v1/") || (app != appVersion && app != previousApp) {
 		return clientVersion{}, "update_required"
 	}
 	if oneHeader(r.Header, protocolHeader) != protocolVersion {
 		return clientVersion{}, "protocol_mismatch"
 	}
 	// Only the first edition of Sochi is supported by this server binary.
-	if oneHeader(r.Header, rulesHeader) != "1" {
+	if oneHeader(r.Header, rulesHeader) != strconv.Itoa(defaultRules) {
 		return clientVersion{}, "rules_mismatch"
 	}
-	v := clientVersion{rules: 1, update: "current"}
+	v := clientVersion{rules: defaultRules, update: "current"}
 	switch oneHeader(r.Header, engineHeader) {
 	case onlineEngine:
 	case "0.1.0":
 		v.update = "recommended"
 	default:
 		return clientVersion{}, "engine_incompatible"
+	}
+	if !supportsFeatures(r, app) {
+		return clientVersion{}, "feature_mismatch"
 	}
 	return v, ""
 }
@@ -77,6 +118,11 @@ func (v clientVersion) accept(w http.ResponseWriter, edition int) bool {
 	w.Header().Set(rulesHeader, strconv.Itoa(edition))
 	w.Header().Set(engineHeader, onlineEngine)
 	w.Header().Set(updateHeader, v.update)
+	w.Header().Set(serverHeader, server.Version())
+	w.Header().Set(buildHeader, serverEngine)
+	w.Header().Set(friendsHeader, friendsVersion)
+	w.Header().Set(chatHeader, chatVersion)
+	w.Header().Set(fillHeader, fillVersion)
 	return true
 }
 
@@ -114,4 +160,7 @@ func setProbeHeaders(h http.Header) {
 	h.Set(protocolHeader, protocolVersion)
 	h.Set(rulesHeader, strconv.Itoa(defaultRules))
 	h.Set(engineHeader, onlineEngine)
+	h.Set(friendsHeader, friendsVersion)
+	h.Set(chatHeader, chatVersion)
+	h.Set(fillHeader, fillVersion)
 }

@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -345,6 +348,7 @@ func TestUnresolvedFinalProjection(t *testing.T) {
 				table.names[0], table.owners[1] = name, owner
 				h.Unlock()
 			}()
+			var beforeFinal []byte
 			for deal := 1; deal <= 6; deal++ {
 				var response testReply
 				playRatedDeal(t, seats, func(actor testSeat, rev int, body string) {
@@ -352,6 +356,7 @@ func TestUnresolvedFinalProjection(t *testing.T) {
 					// invalidates only the fresh projection after Rust commits.
 					mobileState(t, actor)
 					h.Lock()
+					beforeFinal = bytes.Clone(table.cache[0].data)
 					table.names[0] = "mismatched"
 					h.Unlock()
 					expectWarning("post-move view unavailable; retry scheduled")
@@ -391,6 +396,14 @@ func TestUnresolvedFinalProjection(t *testing.T) {
 				}
 				h.Lock()
 				table.names[0] = name
+				// Even a well-formed earlier projection must not release the only result.
+				h.engineOutput = func(context.Context, []byte) ([]byte, error) { return beforeFinal, nil }
+				h.Unlock()
+				if len(beforeFinal) == 0 || cleanTable(srv) == nil {
+					t.Fatal("shutdown accepted a stale pre-result view")
+				}
+				h.Lock()
+				h.engineOutput = nil
 				h.Unlock()
 				if err := cleanTable(srv); err != nil {
 					t.Fatal(err)
@@ -434,6 +447,262 @@ func TestUnresolvedFinalProjection(t *testing.T) {
 			for _, k := range keys {
 				if disk.entries[digest(k)].Played != 1 {
 					t.Fatal("missing or duplicate game after projection recovery")
+				}
+			}
+		})
+	}
+}
+
+func TestNextRecoveryAtIdleLimit(t *testing.T) {
+	for _, mode := range []string{"resume", "early_view", "truncated", "unchanged", "offline"} {
+		t.Run(mode, func(t *testing.T) {
+			expectWarning := expectRecoveryLog(t)
+			url, h := testServerHub(t)
+			advanceClock(h, 0)
+			keys, seats := ratedTable(t, url)
+			host := seats[0]
+			playRatedDeal(t, seats, nil)
+			rev, before := mobileState(t, host)
+			body := fmt.Sprintf(`{"rev":%d}`, rev)
+			client := testClient(t, url)
+			resume := func() map[string]any {
+				t.Helper()
+				return client.post("resume", fmt.Sprintf(`{"profileKey":%q}`, keys[0])).expect(t, true)
+			}
+
+			// Lose both replies and the immediate projection. The engine is
+			// available again before expiry except in the prolonged outage.
+			committed := mode == "resume" || mode == "early_view" || mode == "truncated"
+			attempts, reads := 0, 0
+			h.Lock()
+			h.engineOutput = func(ctx context.Context, data []byte) ([]byte, error) {
+				var req struct{ Op string }
+				if err := json.Unmarshal(data, &req); err != nil {
+					return nil, err
+				}
+				switch req.Op {
+				case "next":
+					attempts++
+					if committed {
+						if _, err := h.runEngine(ctx, data); err != nil {
+							return nil, err
+						}
+					}
+					if mode == "truncated" {
+						return []byte(`{"ok":true,"rev":`), io.ErrUnexpectedEOF
+					}
+					return nil, io.ErrUnexpectedEOF
+				case "table":
+					reads++
+					if reads == 1 || mode == "offline" {
+						return nil, io.ErrUnexpectedEOF
+					}
+				}
+				return h.runEngine(ctx, data)
+			}
+			h.Unlock()
+			defer func() {
+				h.Lock()
+				h.engineOutput = nil
+				h.Unlock()
+			}()
+			advanceClock(h, roomIdleLimit-2*time.Second)
+			expectWarning("next: missing reply and no matching projection")
+			r := host.post("next", body)
+			h.Lock()
+			wantCalls := 2
+			if mode == "truncated" {
+				wantCalls = 1
+			}
+			injected := attempts == wantCalls && reads == 1
+			h.Unlock()
+			if !injected || r.err != nil || r.status != 503 || len(r.body) != 1 || r.body["error"] != "refresh_view" {
+				t.Fatal("expected an unresolved next without an acknowledgement")
+			}
+			advanceClock(h, time.Second)
+			if mode == "early_view" {
+				if current, _ := mobileState(t, host); current != rev+1 {
+					t.Fatal("early view missed the committed deal")
+				}
+			}
+			advanceClock(h, 2*time.Second)
+			if mode == "offline" {
+				expectWarning("post-move result still unavailable")
+			}
+			recovered := resume()
+			if !committed {
+				if recovered["active"] != false || host.post("view", "{}").expect(t, false)["error"] != "invalid_session" {
+					t.Fatal("unconfirmed traffic extended the abandoned seat")
+				}
+				return
+			}
+			if recovered["token"] == nil {
+				t.Fatal("committed deal lost its seat at the old idle limit")
+			}
+			client.token = recovered["token"].(string)
+			current, after := mobileState(t, client)
+			if current != rev+1 || after.Game == nil || !reflect.DeepEqual(before.Balances, after.Balances) {
+				t.Fatal("resume did not restore exactly one new deal")
+			}
+			if host.post("next", body).expect(t, false)["error"] != "cannot_deal" {
+				t.Fatal("replayed deal was not refused")
+			}
+			advanceClock(h, roomIdleLimit-3*time.Second)
+			if resume()["active"] != false {
+				t.Fatal("recovery renewed the lease from the read instead of the deal")
+			}
+		})
+	}
+}
+
+// Fail the process boundary on either side of the real Rust transaction.
+func TestNextAfterUnconfirmedDeal(t *testing.T) {
+	for _, fault := range []string{"before_write", "lost_reply", "offline", "rejected", "rejected_exit", "wrong_view", "deadline_before", "deadline_after"} {
+		t.Run(fault, func(t *testing.T) {
+			expectWarning := expectRecoveryLog(t)
+			t.Setenv("TABLE_DATA", t.TempDir())
+			url, h := testServerHub(t)
+			advanceClock(h, 0)
+			keys, seats := ratedTable(t, url)
+			host := seats[0]
+			h.Lock()
+			room := h.players[host.token].table
+			h.Unlock()
+			playRatedDeal(t, seats, func(actor testSeat, rev int, body string) {
+				mobileState(t, actor)
+				h.Lock()
+				name := room.names[0]
+				room.names[0] = "mismatched"
+				h.Unlock()
+				expectWarning("post-move view unavailable; retry scheduled")
+				r := actor.post("act", body)
+				h.Lock()
+				room.names[0] = name
+				h.Unlock()
+				if r.err != nil || r.status != 503 || len(r.body) != 1 || r.body["error"] != "refresh_view" {
+					t.Fatal("expected an unconfirmed final action")
+				}
+			})
+			rev, before := mobileState(t, host)
+			if before.Closed || before.Game != nil {
+				t.Fatal("expected one finished deal in an open pool")
+			}
+			body := fmt.Sprintf(`{"rev":%d}`, rev)
+			var attempts int
+			var first []byte
+			var changedRequest bool
+			h.Lock()
+			h.engineOutput = func(ctx context.Context, data []byte) ([]byte, error) {
+				var req struct{ Op string }
+				if err := json.Unmarshal(data, &req); err != nil {
+					return nil, err
+				}
+				if req.Op == "next" {
+					attempts++
+					if attempts == 1 {
+						first = bytes.Clone(data)
+					} else if !bytes.Equal(first, data) {
+						changedRequest = true
+					}
+					switch fault {
+					case "offline":
+						return nil, io.ErrUnexpectedEOF
+					case "rejected":
+						return []byte(`{"ok":false}`), nil
+					case "rejected_exit":
+						return []byte(`{"ok":false}`), io.ErrUnexpectedEOF
+					case "deadline_before":
+						return nil, context.DeadlineExceeded
+					case "before_write":
+						if attempts == 1 {
+							return nil, io.ErrUnexpectedEOF
+						}
+					case "lost_reply", "deadline_after":
+						if _, err := h.runEngine(ctx, data); err != nil {
+							return nil, err
+						}
+						if fault == "deadline_after" {
+							return nil, context.DeadlineExceeded
+						}
+						return nil, io.ErrUnexpectedEOF
+					}
+				}
+				out, err := h.runEngine(ctx, data)
+				if err == nil && req.Op == "table" && fault == "wrong_view" {
+					var reply map[string]any
+					if err := json.Unmarshal(out, &reply); err != nil {
+						return nil, err
+					}
+					reply["rev"] = rev
+					return json.Marshal(reply)
+				}
+				return out, err
+			}
+			h.Unlock()
+			wantCalls := 1
+			switch fault {
+			case "before_write", "lost_reply", "offline":
+				wantCalls = 2
+			}
+			switch fault {
+			case "wrong_view":
+				advanceClock(h, roomIdleLimit-time.Second)
+				expectWarning("post-move view unavailable; retry scheduled")
+			case "offline", "deadline_before":
+				expectWarning("next: missing reply and no matching projection")
+			case "rejected", "rejected_exit":
+				expectWarning("next: invalid engine acknowledgement")
+			}
+			r := host.post("next", body)
+			if fault == "wrong_view" {
+				advanceClock(h, 2*time.Second)
+				v := host.post("view", "{}")
+				if v.err != nil || v.status != 503 || v.body["error"] != "view_unavailable" || len(v.body) != 1 {
+					t.Fatal("stale projection was reused or seat expired after a committed deal")
+				}
+				h.Lock()
+				retrying := !room.recheckAt.IsZero() && len(room.cache) == 0
+				h.Unlock()
+				if !retrying {
+					t.Fatal("stale projection cancelled recovery")
+				}
+			}
+			h.Lock()
+			h.engineOutput = nil
+			calls, drift := attempts, changedRequest
+			raw, _, err := h.call(room.rules.edition, map[string]any{"op": "table", "game": room.id, "seat": 0})
+			h.Unlock()
+			if err != nil || raw.State == nil || drift || calls != wantCalls {
+				t.Fatal("unreadable result or unsafe retry")
+			}
+			switch fault {
+			case "offline", "rejected", "rejected_exit", "wrong_view", "deadline_before":
+				if r.err != nil || r.status != 503 || len(r.body) != 1 || r.body["error"] != "refresh_view" || r.body["ok"] != nil {
+					t.Fatal("unverified next was acknowledged")
+				}
+				if fault != "wrong_view" {
+					if raw.Rev != int64(rev) || raw.State.Game != nil {
+						t.Fatal("refusal changed the table or retried a rejected operation")
+					}
+					checkMutation(t, host.post("next", body), rev+1)
+				}
+			default:
+				checkMutation(t, r, rev+1)
+				if raw.Rev != int64(rev+1) || raw.State.Game == nil {
+					t.Fatal("missing or duplicate next")
+				}
+			}
+			if stale := host.post("next", body); stale.status != 409 || stale.expect(t, false)["error"] != "cannot_deal" {
+				t.Fatal("replayed next was not refused")
+			}
+			for i, seat := range seats {
+				current, after := mobileState(t, seat)
+				if current != rev+1 || after.Game == nil || after.Seat != i ||
+					!reflect.DeepEqual(before.Balances, after.Balances) || !reflect.DeepEqual(before.Ledger, after.Ledger) {
+					t.Fatal("next repeated a deal, lost a seat or changed scores")
+				}
+				if profileAt(t, testClient(t, url), keys[i])["played"] != 0.0 {
+					t.Fatal("an open pool was rated")
 				}
 			}
 		})

@@ -2,33 +2,37 @@
 
 **English** · [Русский](LINUX.ru.md)
 
-For the current repository and GitHub Actions artifact, start with the [installation guide](HOWTOINSTALL.md). These examples use the original `preferans-855e-qa` project name. If you installed the current image as `vistokrat-table:local`, use `vistokrat` in every `-p` and `--project` argument. Changing the project name selects different storage volumes.
+Server `v0.3.0` with engine `v0.1.1+2` hosts test games of Sochi for 2–6 people. Connect all devices by ADB to the computer running Docker. Six-digit room codes work on this server. Friends connecting over the internet cannot reach it.
 
-The server hosts test games of Sochi for 2–6 people. Connect all devices by ADB to the computer running Docker. Six-digit room codes work within this setup. Friends connecting over the internet cannot reach this address.
+For Play online, build a [separate `0.1.16+33` lab APK](HOWTOINSTALL.md#4-client) with your server’s public certificate. The public APK supports offline play and automatically checks GitHub for updates. You confirm installation in the Android system installer. It contains no local server CA.
 
-## Legacy archive only
+## First start on Linux x86_64
 
-To reproduce the earlier setup, use the matching client and scripts from that release. An archived server may not support the current protocol. Extract `Preferans-Linux-Docker.zip` on Linux x86_64. Run the commands below from the extracted directory. You need Docker Engine with Linux containers, Compose with `--wait` support, Python 3 and a free port 18655. For loopback port publishing, use [Docker Engine 28 or later](https://docs.docker.com/engine/network/port-publishing/). Testing covered Docker Desktop with the Linux/amd64 engine. A physical Linux host has not been tested separately.
+You need Git, Docker Engine 28 or later with Linux containers and Compose v2 with `--wait` support, Python 3 and a free port 18655. Read the [upgrade and rollback instructions](HOWTOINSTALL.md#upgrade-and-rollback) before replacing the server.
+
+Download `vistokrat-linux-amd64.tar.gz` and `SHA256SUMS` from [release `v0.3.0`](https://github.com/Vistokrat/server/releases/tag/v0.3.0) into an `image/` directory. Run these commands from its parent directory. Skip cloning if `server/` already contains that tag. Stop if checksum verification fails.
 
 ```bash
-sha256sum -c SHA256SUMS
-docker image load -i preferans-linux-amd64.tar.gz
-docker compose -p preferans-855e-qa -f server/compose.yaml up -d --no-build --pull never --wait
-python3 server/lab_check.py --project preferans-855e-qa
+git clone --branch v0.3.0 --depth 1 https://github.com/Vistokrat/server.git server
+(cd image && sha256sum -c SHA256SUMS && docker image load -i vistokrat-linux-amd64.tar.gz)
+docker compose -p vistokrat -f server/compose.yaml up -d --no-build --pull never --wait
+docker compose -p vistokrat -f server/compose.yaml exec -T table /usr/local/bin/table version
+python3 server/lab_check.py --project vistokrat
 ```
 
-The load command reads a local image file. The `-p preferans-855e-qa` option determines the image and certificate volume names. Keep the same project name for subsequent runs. Load the image only once. The check should report `127.0.0.1:18655`, `table_network: none`, `gateway_socket_filter: true` and TLS 1.3. The `identity` service exits with code 0 after successful initialization.
+Check for server version `0.3.0`, `127.0.0.1:18655`, `table_network: none`, `gateway_socket_filter: true` and TLS 1.3. The `identity` service exits with code 0 after setup. The project name `vistokrat` selects the image `vistokrat-table:local` and the certificate and profile volumes. For the legacy `Preferans-Linux-Docker.zip` archive, follow its own instructions and use its original project name `preferans-855e-qa`. Changing the project name selects different volumes.
 
-## Restart the current server on the original test computer
+## Restart in Docker Desktop
 
-Start Docker Desktop in Linux container mode. From PowerShell, run these commands in the directory containing the matching server, mobile and engine checkouts. If the image predates the current server, finish active games first and rebuild it with `docker compose -p preferans-855e-qa -f server/compose.yaml build table`. Keep the original project name to reuse its certificate and profiles.
+Use Linux container mode. Open PowerShell in the parent directory of `server/`. You only need to load the image once.
 
 ```powershell
-docker compose -p preferans-855e-qa -f server/compose.yaml up -d --no-build --pull never --wait
-python -B server/lab_check.py --project preferans-855e-qa
+docker compose -p vistokrat -f server/compose.yaml up -d --no-build --pull never --wait
+python -B server/lab_check.py --project vistokrat
+docker compose -p vistokrat -f server/compose.yaml exec -T table /usr/local/bin/table version
 ```
 
-The current server requires client `0.1.15` and protocol v2. An older APK can trust the same certificate and still be refused with `update_required`. If the app version or the certificate changed, build a matching local client with `python -B server/lab_check.py --project preferans-855e-qa --apk`. Install the x86_64 or ARM64 split from `mobile/build/local-apks/` for the device. Keep the existing app and its saves if the signing identity differs.
+Server `0.3.0` accepts clients `0.1.16+33` and `0.1.15` for protocol 2 and rules 1. Use `0.1.16+33` for the new features. An older APK can trust the same certificate and still be refused with `update_required`. If the app version or the certificate changed, build a matching local client with `python -B server/lab_check.py --project vistokrat --apk`. Install the x86_64 or ARM64 split from `mobile/build/local-apks/` for the device. Keep the existing app and its saves if the signing identity differs.
 
 If the server from `server/run.ps1` is using the port, shut down your instance normally first. To run directly on Windows without Docker, use `pwsh -NoProfile -File .\server\run.ps1 -Mode serve`. The Windows server has its own certificate.
 
@@ -44,11 +48,17 @@ If the server from `server/run.ps1` is using the port, shut down your instance n
 3. In the app, select **Играть онлайн** (Play online) → **Создать комнату** (Create room). For a short game, choose 6 seats and a pool target of 1. Tap **Открыть стол** (Open table). On the other devices, tap **Войти по коду** (Join by code) and enter all six digits.
 4. Play starts when the last player joins. With six seats, three players receive cards each deal. After scoring, the host starts a new deal. If the port mapping drops, repeat the ADB command and return to the table while the server still holds the room.
 
+A private host with a profile can tap **Start with bots** before all guests arrive. If another guest joins at that moment, review the updated lobby. In matchmaking, bots can fill vacancies only after all selected players opt in and wait at least 15 seconds. The bot names persist during reconnect.
+
+In **Friends**, send a request by ID or tap a human player at the table. After acceptance, check a message and unread count. Status sharing is opt-in. Blocking or removing a friend deletes the chat for both. The server can read the text over HTTPS. There is no end-to-end encryption. Use only test messages. See [the API](ICD.md#friends-and-messages).
+
 ## Rejoin a game
 
 If the app crashes, reopen it on the same device and tap **Вернуться за стол** (Return to table). You do not need to enter the code again. Restore the ADB port mapping if necessary. The app shows your seat, current hand and remaining pause or vote time. It requests current state from the server without resending the previous move.
 
-The device keeps seat credentials in an encrypted file. To take a break, use the back arrow. Confirming **Покинуть стол** (Leave table) removes the saved seat token. A device with the original profile key can recover the active seat. A room code alone cannot reclaim another player’s seat. Start a new game if the server stops, you clear the app’s data or the room expires. An open room expires after 4 hours without a request. A completed room expires after 15 minutes.
+If the reply to Next deal is lost, check the table first. If you see a new hand, continue playing. Ask for the next deal again only if the server still shows a finished deal in an open pool. Recovery preserves the seats and previous score. A finished game counts only once.
+
+The device keeps seat credentials in an encrypted file. To take a break, use the back arrow. Confirming **Покинуть стол** (Leave table) removes the saved seat token. A device with the original profile key can recover the active seat. A room code alone cannot reclaim another player’s seat. Start a new game if the server stops, you clear the app’s data or the room expires. A profiled room expires after four hours without table activity. Reading the lobby or a hand does not extend it. A completed room expires after 15 minutes.
 
 ## Voting
 
@@ -60,18 +70,18 @@ Open **Меню стола** (Table menu) in the upper right. The proposer’s v
 
 ## New host or certificate
 
-On first startup, Docker creates a local test certificate valid for three months. The server’s private key stays in the `preferans-855e-qa_identity` Docker volume. The app receives only the public root certificate. The archive includes the server and a client test. Building APKs requires the full project with Flutter, the Android SDK, dependencies and Rust libraries for both architectures ready.
+On first startup, Docker creates a local test certificate valid for three months. The server’s private key stays in the `vistokrat_identity` Docker volume. The app receives only the public root certificate. Client checks are in `server/checks/`. Building APKs requires the full project with Flutter, the Android SDK, dependencies and Rust libraries for both architectures ready.
 
 If the server is running from the full project on the build machine, run this command from the project root.
 
 ```bash
-python3 server/lab_check.py --project preferans-855e-qa --apk
+python3 server/lab_check.py --project vistokrat --apk
 ```
 
 If the server and build run on different computers, export the public certificate from the running project on Linux.
 
 ```bash
-docker compose -p preferans-855e-qa -f server/compose.yaml exec -T table /usr/local/bin/table public > online-public.json
+docker compose -p vistokrat -f server/compose.yaml exec -T table /usr/local/bin/table public > online-public.json
 ```
 
 Transfer only this JSON file over a trusted channel to the parent directory containing `mobile/` and `engine/`. From that directory, start the build with Python 3.11 or later. The version and build number come from `mobile/pubspec.yaml`.
@@ -84,24 +94,25 @@ Find the APKs in `mobile/build/local-apks/`. Startup stops if the certificate ex
 
 ## Build the server from source and repeat the tests
 
-The build needs access to base images, Debian packages and Cargo dependencies. Run these commands from the project or archive root.
+The build needs access to base images, Debian packages and Cargo dependencies. Run these commands from the parent directory containing `server/` and `engine/`.
 
 ```bash
-docker compose -p preferans-855e-qa -f server/compose.yaml build table
-docker compose -p preferans-855e-qa -f server/compose.yaml up -d --no-build --pull never --wait
-python3 server/lab_check.py --project preferans-855e-qa --dart
+docker compose -p vistokrat -f server/compose.yaml build table
+docker compose -p vistokrat -f server/compose.yaml up -d --no-build --pull never --wait
+python3 server/lab_check.py --project vistokrat --dart
 ```
 
 The `--dart` check requires the Dart SDK on PATH. It creates test rooms, so use a fresh server with no other players’ games. It checks rejection of an untrusted root certificate, seven join attempts for six seats, out-of-turn play and repeated actions. It also plays ten tricks and verifies the shared score at every table size. Running without `--dart` creates no rooms.
 
-To verify elapsed time on the server, run the following additional test from the archive root. It connects six Dart clients and takes just over two minutes.
+Before starting a server, run `go run ./checks/preflight` in `server/` with Dart on PATH and port 18655 free. With a fresh table running, the next commands test contacts and filling vacant seats, then voting with six clients. Use a disposable player database.
 
 ```bash
-root=$(docker compose -p preferans-855e-qa -f server/compose.yaml exec -T table /usr/local/bin/table public | python3 -c 'import json,sys; print(json.load(sys.stdin)["PREF_ONLINE_ROOT"])')
+root=$(docker compose -p vistokrat -f server/compose.yaml exec -T table /usr/local/bin/table public | python3 -c 'import json,sys; print(json.load(sys.stdin)["PREF_ONLINE_ROOT"])')
+dart "-DPREF_ONLINE_ROOT=$root" server/checks/check_contacts.dart
 dart "-DPREF_ONLINE_ROOT=$root" server/checks/check_pause.dart
 ```
 
-For automated UI testing in the full Windows project, install Python with Pillow, the Android SDK and the emulator, and prepare an Android system image. In the first terminal, start at the project root, set `$env:PREF_QA_GPU='swiftshader'` for software rendering and run `python -B android-qa/online_six/devices.py start --boot-jobs 1`. Leave this terminal open. In a second terminal, replace the placeholder in `$run` with the ID from the first terminal and specify the APK built for the current certificate.
+The following optional scripts are only available in the separate Android QA workspace. For automated UI testing in the full Windows project, install Python with Pillow, the Android SDK and the emulator, and prepare an Android system image. In the first terminal, start at the project root, set `$env:PREF_QA_GPU='swiftshader'` for software rendering and run `python -B android-qa/online_six/devices.py start --boot-jobs 1`. Leave this terminal open. In a second terminal, replace the placeholder in `$run` with the ID from the first terminal and specify the APK built for the current certificate.
 
 ```powershell
 $run = 'идентификатор-из-первого-окна'
@@ -110,7 +121,7 @@ $env:PREF_QA_CAPTURE = 'votes'
 try {
   python -B android-qa/online_six/devices_app.py $run $apk
   if ($LASTEXITCODE) { throw 'Установка не удалась' }
-  python -B android-qa/online_six/vote_round.py $run preferans-855e-qa $apk
+  python -B android-qa/online_six/vote_round.py $run vistokrat $apk
   if ($LASTEXITCODE) { throw 'Партия не прошла проверку' }
 } finally {
   python -B android-qa/online_six/devices.py stop $run
@@ -125,7 +136,9 @@ After manual play, remove the port mapping from each device you used and stop on
 
 ```bash
 adb -s emulator-5586 reverse --remove tcp:18655
-docker compose -p preferans-855e-qa -f server/compose.yaml down
+docker compose -p vistokrat -f server/compose.yaml down
 ```
 
 Stopping the table removes rooms and their temporary databases. In-person scoring, offline bot games and Bluetooth games work independently. A normal `down` preserves the certificate and profile volumes. Removing volumes with `down -v` deletes player statistics and requires rebuilding the APKs for a new certificate.
+
+`TABLE_DATA=/players` stores profiles, statistics, pending results and `contacts-v1.json` for relationships, blocks and visibility settings. Stop the table before backing up these files together. Presence and chat live in memory only. Restarting clears them. Messages expire within 24 hours even if the server stays up.

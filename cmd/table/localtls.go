@@ -15,6 +15,10 @@ import (
 var localStop = make(chan struct{})
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "version" {
+		printVersion()
+		return
+	}
 	run(startLocal())
 }
 

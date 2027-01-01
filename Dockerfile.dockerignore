@@ -6,6 +6,7 @@
 !engine/src/**/*.rs
 !server/
 !server/engine.rev
+!server/VERSION
 !server/go.mod
 !server/revision.go
 !server/cmd/

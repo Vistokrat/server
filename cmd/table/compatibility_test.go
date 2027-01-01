@@ -23,12 +23,87 @@ func assertVersions(t *testing.T, reply testReply, update string) map[string]any
 	for key, value := range map[string]string{
 		"X-Vistokrat-Protocol": "2", "X-Vistokrat-Rules": "1",
 		"X-Vistokrat-Engine": "0.1.1", "X-Vistokrat-Update": update,
+		"X-Vistokrat-Server": "0.3.0", "X-Vistokrat-Engine-Build": "0.1.1+2",
+		"X-Vistokrat-Friends": "1", "X-Vistokrat-Chat": "1", "X-Vistokrat-Fill": "1",
 	} {
 		if got := reply.headers.Values(key); len(got) != 1 || got[0] != value {
 			t.Fatalf("unexpected %s response: %q", key, got)
 		}
 	}
 	return data
+}
+
+func TestPreviousReleaseMayStillPlay(t *testing.T) {
+	url := testServer(t)
+	previous := testClient(t, url)
+	// Reproduce a 0.1.15 client that knows only the four base headers.
+	previous.versions = make(http.Header)
+	previous.versions.Set("X-Vistokrat-App", "0.1.15")
+	previous.versions.Set("X-Vistokrat-Engine", "0.1.1")
+	previous.versions.Set("X-Vistokrat-Protocol", "2")
+	previous.versions.Set("X-Vistokrat-Rules", "1")
+	created := assertVersions(t, previous.post("create", `{"seats":2}`), "current")
+	previous.token = created["token"].(string)
+	current := testClient(t, url)
+	current.versions.Set("X-Vistokrat-App", "0.1.16")
+	joined := assertVersions(t, current.post("join", fmt.Sprintf(`{"room":%q}`, created["room"])), "current")
+	current.token = joined["token"].(string)
+	for _, seat := range []testSeat{previous, current} {
+		assertVersions(t, seat.post("lobby", "{}"), "current")
+		assertVersions(t, seat.post("view", "{}"), "current")
+	}
+}
+
+func TestFeatureVersionsCheckedBeforeJSON(t *testing.T) {
+	url, h := testServerHub(t)
+	base := testClient(t, url)
+	base.versions.Set("X-Vistokrat-App", "0.1.16")
+	const friends = "X-Vistokrat-Friends"
+	const chat = "X-Vistokrat-Chat"
+	const fill = "X-Vistokrat-Fill"
+	for _, key := range []string{friends, chat, fill} {
+		base.versions.Del(key)
+	}
+	assertVersions(t, base.post("status", "{}"), "current")
+	for _, tc := range []struct {
+		route string
+		keys  []string
+	}{{"friends", []string{friends}}, {"pulse", []string{friends}},
+		{"messages", []string{friends, chat}}, {"fill", []string{fill}}} {
+		t.Run(tc.route, func(t *testing.T) {
+			client := base
+			client.versions = base.versions.Clone()
+			for _, key := range tc.keys {
+				client.versions.Set(key, "1")
+			}
+			// A compatible request must reach the JSON decoder.
+			refusedVote(t, client.post(tc.route, "{"), "invalid_json")
+			legacy := client
+			legacy.versions = client.versions.Clone()
+			legacy.versions.Set("X-Vistokrat-App", "0.1.15")
+			assertUpgrade(t, legacy.post(tc.route, "{"), "feature_mismatch")
+			for _, key := range tc.keys {
+				bad := client
+				bad.versions = client.versions.Clone()
+				bad.versions.Del(key)
+				assertUpgrade(t, bad.post(tc.route, "{"), "feature_mismatch")
+				for _, wrong := range []string{"", "0", "2", "01", "1, 1"} {
+					bad.versions.Set(key, wrong)
+					assertUpgrade(t, bad.post(tc.route, "{"), "feature_mismatch")
+					assertUpgrade(t, bad.post("status", "{}"), "feature_mismatch")
+				}
+				bad.versions.Set(key, "1")
+				bad.versions.Add(key, "1")
+				assertUpgrade(t, bad.post(tc.route, "{"), "feature_mismatch")
+				assertUpgrade(t, bad.post("status", "{}"), "feature_mismatch")
+			}
+		})
+	}
+	h.Lock()
+	defer h.Unlock()
+	if len(h.rooms) != 0 || len(h.players) != 0 || len(h.book.entries) != 0 || len(h.social.book.Links) != 0 {
+		t.Fatal("incompatible feature request changed server state")
+	}
 }
 
 func TestVersionGateBeforeRoomCreation(t *testing.T) {
@@ -44,6 +119,8 @@ func TestVersionGateBeforeRoomCreation(t *testing.T) {
 	assertUpgrade(t, legacy.post("create", input), "update_required")
 	for _, tc := range []struct{ header, wrong, reason string }{
 		{"X-Vistokrat-App", "0.1.13", "update_required"},
+		{"X-Vistokrat-App", "0.1.14", "update_required"},
+		{"X-Vistokrat-App", "0.1.17", "update_required"},
 		{"X-Vistokrat-Engine", "0.1.10", "engine_incompatible"},
 		{"X-Vistokrat-Engine", "0.1.1+2", "engine_incompatible"},
 		{"X-Vistokrat-Engine", "0.1.1+3", "engine_incompatible"},
