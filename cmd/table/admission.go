@@ -62,12 +62,12 @@ func (h *hub) newTable(w http.ResponseWriter, seats, goal int, levels []int) *ro
 	}
 	t := &room{id: rand.Text(), startEvent: rand.Text(), code: code, seats: seats, target: goal,
 		rules: pin, names: make([]string, seats), cache: make(map[int]snapshot), levels: levels}
-	for i := range t.names {
-		if i < t.humans() {
-			t.names[i] = fmt.Sprintf("Игрок %d", i+1)
-		} else {
-			t.names[i] = fmt.Sprintf("Бот %d", i-t.humans()+1)
-		}
+	for i := range t.humans() {
+		t.names[i] = fmt.Sprintf("Игрок %d", i+1)
+	}
+	if !t.nameBots(t.humans(), t.seats) {
+		reject(w, 503, "room_unavailable")
+		return nil
 	}
 	return t
 }

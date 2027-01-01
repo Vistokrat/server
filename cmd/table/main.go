@@ -42,7 +42,9 @@ type room struct {
 	members       int
 	names         []string
 	cache         map[int]snapshot
+	confirmedRev  int64 // Retain the high-water mark across failed reads and cleanup.
 	activeAt      time.Time
+	pendingNextAt time.Time
 	recheckAt     time.Time
 	closed        bool
 	levels        []int
@@ -89,8 +91,10 @@ type hub struct {
 	sync.Mutex
 	authority    string
 	engine, dir  string
+	engineOutput func(context.Context, []byte) ([]byte, error)
 	newRoomRules int
 	book         profileBook
+	social       socialState
 	retryAt      time.Time
 	search       map[string]waitingPlayer
 	cancelled    map[string]time.Time
@@ -125,6 +129,16 @@ type wireReply struct {
 	} `json:"state"`
 }
 
+var errNoEngineReply = errors.New("engine reply unavailable")
+var errViewRevision = errors.New("unconfirmed seat revision")
+
+func (h *hub) runEngine(ctx context.Context, data []byte) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, h.engine)
+	cmd.Dir = h.dir
+	cmd.Stdin = bytes.NewReader(data)
+	return cmd.Output()
+}
+
 // Only the server constructs engine commands. An independent timeout lets the
 // transaction finish even if the client drops out while a move is committed.
 func (h *hub) call(edition int, req map[string]any) (wireReply, []byte, error) {
@@ -141,10 +155,21 @@ func (h *hub) call(edition int, req map[string]any) (wireReply, []byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, h.engine)
-	cmd.Dir = h.dir
-	cmd.Stdin = bytes.NewReader(data)
-	out, err := cmd.Output()
+	send := h.engineOutput
+	if send == nil {
+		send = h.runEngine
+	}
+	out, err := send(ctx, data)
+	// Rust journals the token and the exact command in one transaction. Only
+	// retry a missing transport reply, once, within the original time budget.
+	if req["op"] == "next" && len(out) == 0 && ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded) {
+		out, err = send(ctx, data)
+	}
+	// A partial next response may follow a committed write. Do not retry
+	// nonempty output. Require the exact new revision via a separate read.
+	if len(out) == 0 || (req["op"] == "next" && !json.Valid(out)) {
+		return reply, nil, errNoEngineReply
+	}
 	if err != nil {
 		return reply, nil, err
 	}
@@ -206,6 +231,7 @@ func (h *hub) revokeSeats(t *room) {
 
 func (h *hub) expireIdle() {
 	now := h.now()
+	h.social.sweep(now)
 	h.pruneQueue(now)
 	// This sweep also runs from the server ticker, even with no clients.
 	// The journal outlives the room and contains no seat credentials.
@@ -216,8 +242,13 @@ func (h *hub) expireIdle() {
 		}
 	}
 	for _, t := range h.rooms {
-		if !t.recheckAt.IsZero() && !now.Before(t.recheckAt) {
-			t.recheckAt = now.Add(time.Minute)
+		// A lost next reply can leave less than a minute on the old lease.
+		// Reconcile once before revoking the seats, even between retries.
+		atCutoff := !t.pendingNextAt.IsZero() && now.Sub(t.activeAt) >= roomIdleLimit
+		if atCutoff || (!t.recheckAt.IsZero() && !now.Before(t.recheckAt)) {
+			if !t.recheckAt.IsZero() {
+				t.recheckAt = now.Add(time.Minute)
+			}
 			if _, err := h.readSeat(player{table: t, seat: 0}); err != nil {
 				log.Print("post-move result still unavailable")
 			}
@@ -230,6 +261,7 @@ func (h *hub) expireIdle() {
 			if !t.recheckAt.IsZero() {
 				// Revoke expired access, but keep the owner bindings and
 				// engine ID until a validated result can replace them.
+				t.pendingNextAt = time.Time{}
 				h.revokeSeats(t)
 				continue
 			}
@@ -312,10 +344,19 @@ func (h *hub) confirmStart(t *room) bool {
 // Called only under the hub lock, after authenticating the seat. A successful
 // write changes every player's view, including the seats waiting out a deal.
 func (h *hub) readSeat(p player) (snapshot, error) {
-	if cached, ok := p.table.cache[p.seat]; ok {
+	if cached, ok := p.table.cache[p.seat]; ok && cached.view.Rev >= p.table.confirmedRev {
 		return cached, nil
 	}
+	return h.freshSeat(p, 0)
+}
+
+// Reject a stale projection before it can populate the cache or settle a pool.
+// Ordinary reads also respect any write already acknowledged by Rust.
+func (h *hub) freshSeat(p player, expected int64) (snapshot, error) {
 	view, data, err := h.call(p.table.rules.edition, map[string]any{"op": "table", "game": p.table.id, "seat": p.seat})
+	if err == nil && (view.Rev < p.table.confirmedRev || (expected != 0 && view.Rev != expected)) {
+		return snapshot{}, errViewRevision
+	}
 	if err != nil || view.State == nil || !view.State.Audited ||
 		view.State.Seat == nil || *view.State.Seat != p.seat ||
 		view.State.Viewer == nil || *view.State.Viewer != p.seat ||
@@ -326,6 +367,15 @@ func (h *hub) readSeat(p player) (snapshot, error) {
 	if err != nil || preset != p.table.rules.preset {
 		return snapshot{}, errors.New("Rust projection does not match room rules")
 	}
+	// No other write can run until a fresh projection resolves this next.
+	// Credit the original attempt only if Rust advanced exactly once.
+	if !p.table.pendingNextAt.IsZero() {
+		if view.Rev == p.table.confirmedRev+1 && p.table.pendingNextAt.After(p.table.activeAt) {
+			p.table.activeAt = p.table.pendingNextAt
+		}
+		p.table.pendingNextAt = time.Time{}
+	}
+	p.table.confirmedRev = view.Rev
 	current := snapshot{view: view, data: data}
 	// If an early-end command failed before committing, its next fresh
 	// projection is still open. A later natural result must remain eligible.
@@ -369,8 +419,12 @@ func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var create newTable
 	var join guest
 	var profile profileRequest
+	var contacts contactsRequest
+	var pulse pulseRequest
+	var messages messagesRequest
 	var resume struct{ ProfileKey string }
 	var match matchRequest
+	var fill struct{ Members int }
 	var cancel cancelRequest
 	var act struct {
 		Rev        int64
@@ -382,16 +436,26 @@ func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var cast ballot
 	var target any
 	switch r.URL.Path {
+	case apiPrefix + "status":
+		target = &struct{}{}
 	case apiPrefix + "create":
 		target = &create
 	case apiPrefix + "join":
 		target = &join
 	case apiPrefix + "profile":
 		target = &profile
+	case apiPrefix + "friends":
+		target = &contacts
+	case apiPrefix + "pulse":
+		target = &pulse
+	case apiPrefix + "messages":
+		target = &messages
 	case apiPrefix + "resume":
 		target = &resume
 	case apiPrefix + "match":
 		target = &match
+	case apiPrefix + "fill":
+		target = &fill
 	case apiPrefix + "cancel":
 		target = &cancel
 	case apiPrefix + "view", apiPrefix + "lobby", apiPrefix + "leave", apiPrefix + "invite", apiPrefix + "revoke":
@@ -412,6 +476,20 @@ func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400, "invalid_json")
 		return
 	}
+	if r.URL.Path == apiPrefix+"status" {
+		// A reachability check never creates a profile or reserves a seat.
+		if len(r.Header.Values("Authorization")) != 0 {
+			reject(w, 400, "invalid_profile")
+			return
+		}
+		h.Lock()
+		rules := h.newRoomRules
+		h.Unlock()
+		if client.accept(w, rules) {
+			json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+		}
+		return
+	}
 	// Serialize the membership check, seat view and revision change together.
 	// This prototype trades throughput for a deterministic order across clients.
 	h.Lock()
@@ -421,6 +499,23 @@ func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.expireIdle()
 	switch r.URL.Path {
+	case apiPrefix + "friends", apiPrefix + "pulse", apiPrefix + "messages":
+		if len(r.Header.Values("Authorization")) > 0 {
+			reject(w, 400, "invalid_profile")
+			return
+		}
+		if !client.accept(w, h.newRoomRules) {
+			return
+		}
+		switch target {
+		case &contacts:
+			h.contacts(w, contacts)
+		case &pulse:
+			h.pulse(w, pulse)
+		case &messages:
+			h.messages(w, messages)
+		}
+		return
 	case apiPrefix + "resume":
 		h.resume(w, resume.ProfileKey, client)
 		return
@@ -452,6 +547,9 @@ func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case apiPrefix + "fill":
+		h.fill(w, p, fill.Members)
+		return
 	case apiPrefix + "invite", apiPrefix + "revoke":
 		h.invitationAction(w, p, r.URL.Path == apiPrefix+"revoke")
 		return
@@ -467,6 +565,12 @@ func (h *hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			data["players"] = h.publicPlayers(t, t.members)
 			data["humans"] = t.humans()
 			data["levels"] = append([]int{}, t.levels...)
+			if len(t.levels) != 0 {
+				data["botNames"] = t.names[t.humans():]
+			}
+			if p.mayFill() && t.members < t.humans() {
+				data["canFill"] = true
+			}
 		}
 		json.NewEncoder(w).Encode(data)
 		return
@@ -574,17 +678,38 @@ func (h *hub) commit(w http.ResponseWriter, p player, view wireReply, cmd map[st
 	if cmd["op"] == "online_end" {
 		p.table.early = true
 	}
+	expected := view.Rev + 1
 	changed, _, err := h.call(p.table.rules.edition, cmd)
-	if err != nil || changed.Rev != view.Rev+1 {
-		reject(w, 503, "refresh_view")
-		return
+	// While the hub lock is held, only this next can advance the room.
+	// Missing or truncated replies require an independently validated read.
+	uncertain := cmd["op"] == "next" && errors.Is(err, errNoEngineReply)
+	if uncertain {
+		p.table.pendingNextAt = h.now()
+	} else {
+		if err != nil || changed.Rev != expected {
+			if cmd["op"] == "next" {
+				log.Print("next: invalid engine acknowledgement")
+			}
+			reject(w, 503, "refresh_view")
+			return
+		}
+		p.table.confirmedRev = changed.Rev
+		p.table.activeAt = h.now()
 	}
 	// The write acknowledgement has no game data. Prime the actor's next read
 	// so final scores expire on time even if everyone closes the app instantly.
 	// A journaled result can still be acknowledged during a profile outage.
-	p.table.activeAt = h.now()
-	if _, err := h.readSeat(p); err != nil {
+	if _, err := h.freshSeat(p, expected); err != nil {
+		if uncertain {
+			log.Print("next: missing reply and no matching projection")
+			reject(w, 503, "refresh_view")
+			return
+		}
 		log.Print("post-move view unavailable; retry scheduled")
+		if errors.Is(err, errViewRevision) {
+			reject(w, 503, "refresh_view")
+			return
+		}
 		if _, pending := h.book.pending[p.table.id]; p.table.owners[0] != "" && (!pending || h.book.unlogged) {
 			// An unreadable projection can hide a final move. Only a
 			// durable result can substitute for the failed post-move read.
@@ -592,7 +717,7 @@ func (h *hub) commit(w http.ResponseWriter, p player, view wireReply, cmd map[st
 			return
 		}
 	}
-	json.NewEncoder(w).Encode(map[string]any{"ok": true, "rev": changed.Rev})
+	json.NewEncoder(w).Encode(map[string]any{"ok": true, "rev": expected})
 }
 
 func start() (*http.Server, net.Listener, error) {
@@ -629,6 +754,11 @@ func serveTable(listener net.Listener, authority string) (*http.Server, net.List
 		listener.Close()
 		return nil, nil, err
 	}
+	social, err := loadSocial(book)
+	if err != nil {
+		listener.Close()
+		return nil, nil, err
+	}
 	dir, err := os.MkdirTemp(base, "room-")
 	if err == nil {
 		err = os.WriteFile(filepath.Join(dir, ".local-table"), nil, 0600)
@@ -638,7 +768,7 @@ func serveTable(listener net.Listener, authority string) (*http.Server, net.List
 		return nil, nil, err
 	}
 	h := &hub{authority: authority, dir: dir, engine: engine, newRoomRules: defaultRules,
-		book: book, search: map[string]waitingPlayer{}, cancelled: map[string]time.Time{},
+		book: book, social: social, search: map[string]waitingPlayer{}, cancelled: map[string]time.Time{},
 		rooms: make(map[string]*room), players: make(map[string]player), now: time.Now}
 	if err := h.retrySettlements(); err != nil {
 		log.Print("restored pending profile results; retry scheduled")

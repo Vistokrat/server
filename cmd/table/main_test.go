@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -15,6 +16,15 @@ import (
 	"testing"
 	"time"
 )
+
+func TestMain(m *testing.M) {
+	// Keep the caller's profile store out of every test server. Persistence
+	// tests opt in with t.Setenv and their own temporary directory.
+	if err := os.Unsetenv("TABLE_DATA"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
 
 type testSeat struct {
 	url, token string
